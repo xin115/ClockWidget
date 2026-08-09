@@ -231,8 +231,8 @@ internal static class SettingsEditor
         Windows.UI.Color background = dark ? ColorHelper.FromArgb(255, 32, 32, 32) : ColorHelper.FromArgb(255, 243, 243, 243);
         Windows.UI.Color foreground = dark ? Colors.White : ColorHelper.FromArgb(255, 26, 26, 26);
         Windows.UI.Color inactiveForeground = dark ? ColorHelper.FromArgb(255, 160, 160, 160) : ColorHelper.FromArgb(255, 96, 96, 96);
-        Windows.UI.Color hover = dark ? ColorHelper.FromArgb(30, 255, 255, 255) : ColorHelper.FromArgb(18, 0, 0, 0);
-        Windows.UI.Color pressed = dark ? ColorHelper.FromArgb(20, 255, 255, 255) : ColorHelper.FromArgb(12, 0, 0, 0);
+        Windows.UI.Color hover = dark ? ColorHelper.FromArgb(255, 56, 56, 56) : ColorHelper.FromArgb(255, 229, 229, 229);
+        Windows.UI.Color pressed = dark ? ColorHelper.FromArgb(255, 64, 64, 64) : ColorHelper.FromArgb(255, 218, 218, 218);
 
         AppWindowTitleBar titleBar = app.TitleBar;
         titleBar.BackgroundColor = background;
