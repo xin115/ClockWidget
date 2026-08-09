@@ -1,0 +1,36 @@
+# Build outputs
+bin/
+obj/
+publish/
+artifacts/
+legacy-winforms/
+
+# IDE and user-specific files
+.vs/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Local SDKs and package caches
+winSDK/
+.dotnet-home/
+nuget-packages/
+
+# Runtime state and diagnostics
+crash.txt
+settings-error.txt
+nonfatal.log
+*.log
+settings.ini
+timers.winui
+
+# Icon generation intermediates
+assets/app-icon-key.png
+assets/app-icon-raw.png
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store
