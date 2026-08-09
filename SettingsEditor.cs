@@ -139,7 +139,13 @@ internal static class SettingsEditor
         Window editorWindow = new() { Title = L("BigClockSettings"), Content = navigation }; currentEditor = editorWindow;
         editorWindow.Closed += (_, _) => { if (ReferenceEquals(currentEditor, editorWindow)) currentEditor = null; };
         editorWindow.Activate();
-        nint hwnd = WindowNative.GetWindowHandle(editorWindow); AppWindow app = AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd)); AppIcon.Apply(app); DisplayArea area = DisplayArea.GetFromWindowId(app.Id, DisplayAreaFallback.Nearest); RectInt32 work = area.WorkArea; uint dpi = GetDpiForWindow(hwnd);
+        nint hwnd = WindowNative.GetWindowHandle(editorWindow);
+        AppWindow app = AppWindow.GetFromWindowId(Win32Interop.GetWindowIdFromWindow(hwnd));
+        AppIcon.Apply(app);
+        ApplyTitleBarTheme(app, navigation.ActualTheme);
+        navigation.Loaded += (_, _) => ApplyTitleBarTheme(app, navigation.ActualTheme);
+        navigation.ActualThemeChanged += (_, _) => ApplyTitleBarTheme(app, navigation.ActualTheme);
+        DisplayArea area = DisplayArea.GetFromWindowId(app.Id, DisplayAreaFallback.Nearest); RectInt32 work = area.WorkArea; uint dpi = GetDpiForWindow(hwnd);
         int width = Math.Min((int)(860 * dpi / 96d), work.Width - 32), height = Math.Min((int)(760 * dpi / 96d), work.Height - 32); app.Resize(new SizeInt32(width, height)); app.Move(new PointInt32(work.X + (work.Width - width) / 2, work.Y + (work.Height - height) / 2));
 
         void WireColor(ColorChoice choice, string title)
@@ -217,6 +223,31 @@ internal static class SettingsEditor
     }
     private static Slider Slider(double value, double min = 0, double max = 100) => new() { Value = value, Minimum = min, Maximum = max, StepFrequency = 1 };
     private static ToggleSwitch Toggle(string header, bool value) => new() { Header = header, IsOn = value };
+    private static void ApplyTitleBarTheme(AppWindow app, ElementTheme theme)
+    {
+        if (!AppWindowTitleBar.IsCustomizationSupported()) return;
+
+        bool dark = theme == ElementTheme.Dark;
+        Windows.UI.Color background = dark ? ColorHelper.FromArgb(255, 32, 32, 32) : ColorHelper.FromArgb(255, 243, 243, 243);
+        Windows.UI.Color foreground = dark ? Colors.White : ColorHelper.FromArgb(255, 26, 26, 26);
+        Windows.UI.Color inactiveForeground = dark ? ColorHelper.FromArgb(255, 160, 160, 160) : ColorHelper.FromArgb(255, 96, 96, 96);
+        Windows.UI.Color hover = dark ? ColorHelper.FromArgb(30, 255, 255, 255) : ColorHelper.FromArgb(18, 0, 0, 0);
+        Windows.UI.Color pressed = dark ? ColorHelper.FromArgb(20, 255, 255, 255) : ColorHelper.FromArgb(12, 0, 0, 0);
+
+        AppWindowTitleBar titleBar = app.TitleBar;
+        titleBar.BackgroundColor = background;
+        titleBar.InactiveBackgroundColor = background;
+        titleBar.ForegroundColor = foreground;
+        titleBar.InactiveForegroundColor = inactiveForeground;
+        titleBar.ButtonBackgroundColor = background;
+        titleBar.ButtonInactiveBackgroundColor = background;
+        titleBar.ButtonForegroundColor = foreground;
+        titleBar.ButtonInactiveForegroundColor = inactiveForeground;
+        titleBar.ButtonHoverBackgroundColor = hover;
+        titleBar.ButtonHoverForegroundColor = foreground;
+        titleBar.ButtonPressedBackgroundColor = pressed;
+        titleBar.ButtonPressedForegroundColor = foreground;
+    }
     private static ColorPicker Picker(Windows.UI.Color color) => new() { Color = color, IsAlphaEnabled = false, IsColorChannelTextInputVisible = true, IsHexInputVisible = true, IsMoreButtonVisible = true };
     private static string Selected(ComboBox box, string fallback) => box.SelectedItem?.ToString() ?? fallback;
     private static Windows.UI.Color Parse(string value) { try { string hex = value.TrimStart('#'); if (!uint.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out uint n)) return Colors.White; if (hex.Length == 6) n |= 0xFF000000; return ColorHelper.FromArgb((byte)(n >> 24), (byte)(n >> 16), (byte)(n >> 8), (byte)n); } catch { return Colors.White; } }
