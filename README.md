@@ -4,6 +4,20 @@ A customizable Windows 11 desktop clock widget built with WinUI 3.
 
 ClockWidget provides a large, always-visible clock without occupying the taskbar or Alt+Tab switcher. It supports a transparent desktop overlay, multiple time zones, independent countdowns, click-through locking, and Chinese/English interfaces.
 
+## Screenshots
+
+### Desktop clock
+
+<img src="docs/screenshots/desktop-clock.png" alt="ClockWidget desktop clock with an extra time zone" width="468">
+
+### Multiple countdowns
+
+<img src="docs/screenshots/multiple-countdowns.png" alt="ClockWidget showing multiple independent countdowns" width="420">
+
+### Windows 11 settings
+
+<img src="docs/screenshots/settings-appearance.png" alt="ClockWidget Windows 11 appearance settings" width="900">
+
 ## Features
 
 - Large customizable time and date display
