@@ -50,10 +50,12 @@ internal static class SettingsEditor
         StackPanel zoneRows = new() { Spacing = 8 };
         List<ZoneEditor> zoneEditors = [];
         bool ready = false;
+        bool updatingStartup = false;
 
         void ApplyLive()
         {
-            if (!ready) return;
+            if (!ready || updatingStartup) return;
+            bool previousStartup = settings.StartWithWindows;
             bool startupChanged = settings.StartWithWindows != startup.IsOn;
             settings.Language = Selected(languageCode, settings.Language);
             settings.TimeFormat = Selected(timeFormat, settings.TimeFormat); settings.DateFormat = Selected(dateFormat, settings.DateFormat);
@@ -70,7 +72,13 @@ internal static class SettingsEditor
             foreach (ZoneEditor row in zoneEditors)
                 if (row.Zone.SelectedItem is TimeZoneOption option) settings.AdditionalTimeZones.Add(new AdditionalTimeZone { Id = option.Id, Label = row.Label.Text.Trim(), ShowSeconds = row.ShowSeconds.IsChecked == true });
             settings.SecondaryTimeZone = settings.AdditionalTimeZones.FirstOrDefault()?.Id ?? "";
-            if (startupChanged) SetStartup(settings.StartWithWindows);
+            if (startupChanged && !SetStartup(settings.StartWithWindows))
+            {
+                settings.StartWithWindows = previousStartup;
+                updatingStartup = true;
+                startup.IsOn = previousStartup;
+                updatingStartup = false;
+            }
             settings.Save();
             try { apply(); } catch (Exception exception) { LogNonFatal("Apply settings", exception); }
         }
@@ -253,7 +261,25 @@ internal static class SettingsEditor
     private static Windows.UI.Color Parse(string value) { try { string hex = value.TrimStart('#'); if (!uint.TryParse(hex, System.Globalization.NumberStyles.HexNumber, null, out uint n)) return Colors.White; if (hex.Length == 6) n |= 0xFF000000; return ColorHelper.FromArgb((byte)(n >> 24), (byte)(n >> 16), (byte)(n >> 8), (byte)n); } catch { return Colors.White; } }
     private static string Hex(Windows.UI.Color c) => $"#{c.A:X2}{c.R:X2}{c.G:X2}{c.B:X2}";
     private static double ValidNumber(double value, double fallback, double minimum, double maximum) => double.IsFinite(value) ? Math.Clamp(value, minimum, maximum) : Math.Clamp(fallback, minimum, maximum);
-    private static void SetStartup(bool enabled) { try { using RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")!; if (enabled) key.SetValue("Win11BigClock", "\"" + Environment.ProcessPath + "\""); else key.DeleteValue("Win11BigClock", false); } catch (Exception exception) { LogNonFatal("Startup setting", exception); } }
+    private static bool SetStartup(bool enabled)
+    {
+        try
+        {
+            string processPath = Environment.ProcessPath ?? throw new InvalidOperationException("The application path is unavailable.");
+            if (enabled)
+            {
+                using RegistryKey key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run") ?? throw new InvalidOperationException("The startup registry key could not be opened.");
+                key.SetValue("Win11BigClock", $"\"{processPath}\"");
+            }
+            else
+            {
+                using RegistryKey? key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+                key?.DeleteValue("Win11BigClock", false);
+            }
+            return true;
+        }
+        catch (Exception exception) { LogNonFatal("Startup setting", exception); return false; }
+    }
     private static void LogNonFatal(string source, Exception exception) { try { string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Win11BigClock"); Directory.CreateDirectory(folder); File.AppendAllText(Path.Combine(folder, "nonfatal.log"), $"{DateTime.Now:O} [{source}] {exception}\r\n"); } catch { } }
     [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
 }

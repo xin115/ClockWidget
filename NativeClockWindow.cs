@@ -12,7 +12,8 @@ internal sealed class NativeClockWindow : NativeWindow, IDisposable
     private const int WS_POPUP = unchecked((int)0x80000000);
     private const int WS_EX_LAYERED = 0x00080000, WS_EX_TOOLWINDOW = 0x80, WS_EX_TOPMOST = 0x8, WS_EX_NOACTIVATE = 0x08000000, WS_EX_TRANSPARENT = 0x20, WS_EX_APPWINDOW = 0x00040000;
     private const int GWL_EXSTYLE = -20, SW_SHOWNOACTIVATE = 4, SWP_NOSIZE = 1, SWP_NOMOVE = 2, SWP_NOZORDER = 4, SWP_NOACTIVATE = 0x10, SWP_FRAMECHANGED = 0x20;
-    private const int WM_DESTROY = 2, WM_NCHITTEST = 0x84, WM_LBUTTONUP = 0x202, WM_RBUTTONUP = 0x205, WM_MOVE = 3, WM_SIZE = 5, WM_EXITSIZEMOVE = 0x232, WM_DPICHANGED = 0x02E0;
+    private const int WM_DESTROY = 2, WM_NCHITTEST = 0x84, WM_LBUTTONUP = 0x202, WM_RBUTTONUP = 0x205, WM_MOVE = 3, WM_SIZE = 5, WM_SETTINGCHANGE = 0x1A, WM_DISPLAYCHANGE = 0x7E, WM_ENTERSIZEMOVE = 0x231, WM_EXITSIZEMOVE = 0x232, WM_DPICHANGED = 0x02E0;
+    private const int SPI_SETWORKAREA = 0x2F;
     private const int HTTRANSPARENT = -1, HTCLIENT = 1, HTCAPTION = 2, HTLEFT = 10, HTRIGHT = 11, HTTOP = 12, HTTOPLEFT = 13, HTTOPRIGHT = 14, HTBOTTOM = 15, HTBOTTOMLEFT = 16, HTBOTTOMRIGHT = 17;
     private static readonly nint HWND_TOPMOST = new(-1), HWND_NOTOPMOST = new(-2);
     private readonly SettingsStore settings = new();
@@ -24,7 +25,7 @@ internal sealed class NativeClockWindow : NativeWindow, IDisposable
     private Icon? applicationIcon;
     private Rectangle gearBounds;
     private readonly Dictionary<CountdownEntry, Rectangle> countdownDeleteBounds = [];
-    private bool disposed, clickThrough;
+    private bool disposed, clickThrough, userMovingOrSizing;
     private string trayLanguageCode = "";
     private bool trayLocked;
     private DateTime flashStarted;
@@ -42,21 +43,20 @@ internal sealed class NativeClockWindow : NativeWindow, IDisposable
         int baseHeight = Math.Max(Scale(140, dpi), (int)Math.Round(settings.WindowHeight * dpi / 96d));
         int height = baseHeight + countdowns.Count * Scale(44, dpi);
         countdownRowsInWindow = countdowns.Count;
-        Rectangle work = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(100, 100, 1920, 1080);
-        int x = settings.Left >= 0 ? settings.Left : work.Right - width - 32;
-        int y = settings.Top >= 0 ? settings.Top : work.Top + 32;
+        Screen targetScreen = FindRestoreScreen();
+        Rectangle initialBounds = RestoreBounds(targetScreen.WorkingArea, width, height, dpi);
         CreateHandle(new CreateParams
         {
             Caption = "Win11 Big Clock", Style = WS_POPUP,
             ExStyle = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | (settings.AlwaysOnTop ? WS_EX_TOPMOST : 0),
-            X = x, Y = y, Width = width, Height = height
+            X = initialBounds.X, Y = initialBounds.Y, Width = width, Height = height
         });
         uint windowDpi = GetDpiForWindow(Handle);
         int correctedWidth = Math.Max(240, (int)Math.Round(settings.WindowWidth * windowDpi / 96d));
         int correctedBaseHeight = Math.Max(Scale(140, windowDpi), (int)Math.Round(settings.WindowHeight * windowDpi / 96d));
         int correctedHeight = correctedBaseHeight + countdowns.Count * Scale(44, windowDpi);
-        if (correctedWidth != width || correctedHeight != height)
-            SetWindowPos(Handle, 0, x, y, correctedWidth, correctedHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+        Rectangle correctedBounds = RestoreBounds(targetScreen.WorkingArea, correctedWidth, correctedHeight, windowDpi);
+        SetWindowPos(Handle, 0, correctedBounds.X, correctedBounds.Y, correctedBounds.Width, correctedBounds.Height, SWP_NOZORDER | SWP_NOACTIVATE);
         ShowWindow(Handle, SW_SHOWNOACTIVATE);
         EnsureHiddenFromTaskbar(); ApplyTopmost(); Render();
         SaveBounds();
@@ -130,6 +130,19 @@ internal sealed class NativeClockWindow : NativeWindow, IDisposable
         using (GraphicsPath path = RoundedRect(new Rectangle(0, 0, width, mainHeight), radius))
         {
             using SolidBrush brush = new(BackgroundColor()); g.FillPath(brush, path);
+            if (settings.GlassEffect)
+            {
+                double visibleBackground = (100 - Math.Clamp(settings.Transparency, 0, 100)) / 100d;
+                int highlightAlpha = (int)Math.Round(48 * visibleBackground);
+                int borderAlpha = (int)Math.Round(58 * visibleBackground);
+                if (highlightAlpha > 0 || borderAlpha > 0)
+                {
+                    using LinearGradientBrush glassBrush = new(new Rectangle(0, 0, width, Math.Max(1, mainHeight)), Color.FromArgb(highlightAlpha, 255, 255, 255), Color.FromArgb(Math.Min(3, highlightAlpha), 255, 255, 255), LinearGradientMode.Vertical);
+                    using Pen glassBorder = new(Color.FromArgb(borderAlpha, 255, 255, 255), Math.Max(1, Scale(1, dpi)));
+                    g.FillPath(glassBrush, path);
+                    g.DrawPath(glassBorder, path);
+                }
+            }
             if (flashFrame && settings.FlashStyle == "Background") { using SolidBrush flashBrush = new(Color.FromArgb(150, flashColor.R, flashColor.G, flashColor.B)); g.FillPath(flashBrush, path); }
             if (flashFrame && settings.FlashStyle == "Border") { using Pen flashPen = new(flashColor, Math.Max(2, Scale(4, dpi))); g.DrawPath(flashPen, path); }
         }
@@ -286,10 +299,20 @@ internal sealed class NativeClockWindow : NativeWindow, IDisposable
             case WM_RBUTTONUP: ShowContextMenu(); return;
             case WM_MOVE:
             case WM_SIZE: Render(); break;
-            case WM_EXITSIZEMOVE: SnapAndSave(); Render(); break;
+            case WM_ENTERSIZEMOVE: userMovingOrSizing = true; break;
+            case WM_EXITSIZEMOVE: userMovingOrSizing = false; SnapAndSave(); Render(); break;
+            case WM_DISPLAYCHANGE:
+                RestoreAfterDisplayChange(); Render(); break;
+            case WM_SETTINGCHANGE:
+                if (m.WParam.ToInt64() == SPI_SETWORKAREA) { RestoreAfterDisplayChange(); Render(); }
+                break;
             case WM_DPICHANGED:
                 RECT recommended = Marshal.PtrToStructure<RECT>(m.LParam);
-                SetWindowPos(Handle, 0, recommended.Left, recommended.Top, recommended.Right - recommended.Left, recommended.Bottom - recommended.Top, SWP_NOZORDER | SWP_NOACTIVATE);
+                uint newDpi = (uint)(m.WParam.ToInt64() & 0xffff);
+                Rectangle proposed = Rectangle.FromLTRB(recommended.Left, recommended.Top, recommended.Right, recommended.Bottom);
+                Screen dpiScreen = Screen.FromRectangle(proposed);
+                Rectangle dpiBounds = userMovingOrSizing ? ClampToWorkArea(proposed, dpiScreen.WorkingArea) : RestoreBounds(dpiScreen.WorkingArea, proposed.Width, proposed.Height, newDpi);
+                SetWindowPos(Handle, 0, dpiBounds.X, dpiBounds.Y, dpiBounds.Width, dpiBounds.Height, SWP_NOZORDER | SWP_NOACTIVATE);
                 SaveBounds(); Render(); return;
             case WM_DESTROY: Dispose(); return;
         }
@@ -387,9 +410,80 @@ internal sealed class NativeClockWindow : NativeWindow, IDisposable
     }
     private void SaveBounds()
     {
-        if (!GetWindowRect(Handle, out RECT wr)) return; uint dpi = GetDpiForWindow(Handle); settings.Left = wr.Left; settings.Top = wr.Top;
+        if (!GetWindowRect(Handle, out RECT wr)) return; uint dpi = GetDpiForWindow(Handle); settings.Left = wr.Left; settings.Top = wr.Top; settings.PositionSaved = true;
+        Rectangle window = Rectangle.FromLTRB(wr.Left, wr.Top, wr.Right, wr.Bottom); Screen screen = Screen.FromRectangle(window); Rectangle work = screen.WorkingArea;
+        Rectangle safe = ClampToWorkArea(window, work);
+        SaveRelativePosition(safe, work, screen.DeviceName, dpi);
         settings.WindowWidth = (wr.Right - wr.Left) * 96d / dpi; settings.WindowHeight = Math.Max(140, (wr.Bottom - wr.Top - countdowns.Count * Scale(44, dpi)) * 96d / dpi); settings.Save();
     }
+    private Screen FindRestoreScreen()
+    {
+        if (settings.RelativePositionSaved && !string.IsNullOrWhiteSpace(settings.PositionDisplay))
+        {
+            Screen? saved = Screen.AllScreens.FirstOrDefault(x => string.Equals(x.DeviceName, settings.PositionDisplay, StringComparison.OrdinalIgnoreCase));
+            if (saved is not null) return saved;
+        }
+        if (settings.PositionSaved) return Screen.FromPoint(new Point(settings.Left, settings.Top));
+        return Screen.PrimaryScreen ?? Screen.AllScreens.First();
+    }
+    private Rectangle RestoreBounds(Rectangle work, int width, int height, uint dpi)
+    {
+        int x, y;
+        if (settings.RelativePositionSaved)
+        {
+            int horizontalSpace = Math.Max(0, work.Width - width), verticalSpace = Math.Max(0, work.Height - height);
+            int offsetX = ScaleDip(settings.PositionOffsetX, dpi), offsetY = ScaleDip(settings.PositionOffsetY, dpi);
+            x = settings.HorizontalPositionMode switch
+            {
+                "Left" => work.Left + offsetX,
+                "Right" => work.Right - width - offsetX,
+                _ => work.Left + (int)Math.Round(horizontalSpace * settings.PositionRatioX)
+            };
+            y = settings.VerticalPositionMode switch
+            {
+                "Top" => work.Top + offsetY,
+                "Bottom" => work.Bottom - height - offsetY,
+                _ => work.Top + (int)Math.Round(verticalSpace * settings.PositionRatioY)
+            };
+        }
+        else if (settings.PositionSaved)
+        {
+            x = settings.Left; y = settings.Top;
+        }
+        else
+        {
+            x = work.Right - width - Scale(32, dpi); y = work.Top + Scale(32, dpi);
+        }
+        return ClampToWorkArea(new Rectangle(x, y, width, height), work);
+    }
+    private void RestoreAfterDisplayChange()
+    {
+        if (!GetWindowRect(Handle, out RECT wr)) return;
+        Screen target = FindRestoreScreen(); uint dpi = GetDpiForWindow(Handle);
+        Rectangle bounds = RestoreBounds(target.WorkingArea, wr.Right - wr.Left, wr.Bottom - wr.Top, dpi);
+        SetWindowPos(Handle, 0, bounds.X, bounds.Y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        SaveBounds();
+    }
+    private void SaveRelativePosition(Rectangle window, Rectangle work, string displayName, uint dpi)
+    {
+        int leftGap = Math.Max(0, window.Left - work.Left), rightGap = Math.Max(0, work.Right - window.Right);
+        int topGap = Math.Max(0, window.Top - work.Top), bottomGap = Math.Max(0, work.Bottom - window.Bottom);
+        int anchorDistance = Scale(96, dpi);
+        settings.HorizontalPositionMode = leftGap <= anchorDistance && leftGap <= rightGap ? "Left" : rightGap <= anchorDistance ? "Right" : "Relative";
+        settings.VerticalPositionMode = topGap <= anchorDistance && topGap <= bottomGap ? "Top" : bottomGap <= anchorDistance ? "Bottom" : "Relative";
+        settings.PositionOffsetX = (settings.HorizontalPositionMode == "Left" ? leftGap : rightGap) * 96d / dpi;
+        settings.PositionOffsetY = (settings.VerticalPositionMode == "Top" ? topGap : bottomGap) * 96d / dpi;
+        settings.PositionRatioX = Math.Clamp((window.Left - work.Left) / (double)Math.Max(1, work.Width - window.Width), 0, 1);
+        settings.PositionRatioY = Math.Clamp((window.Top - work.Top) / (double)Math.Max(1, work.Height - window.Height), 0, 1);
+        settings.PositionDisplay = displayName; settings.RelativePositionSaved = true;
+    }
+    private static Rectangle ClampToWorkArea(Rectangle window, Rectangle work)
+    {
+        int x = window.Width <= work.Width ? Math.Clamp(window.X, work.Left, work.Right - window.Width) : work.Left;
+        int y = window.Height <= work.Height ? Math.Clamp(window.Y, work.Top, work.Bottom - window.Height) : work.Top;
+        return new Rectangle(x, y, window.Width, window.Height);
+    }
+    private static int ScaleDip(double value, uint dpi) => (int)Math.Round(value * dpi / 96d);
     private void ResizeForCountdowns()
     {
         if (!GetWindowRect(Handle, out RECT wr)) return; uint dpi = GetDpiForWindow(Handle);
@@ -398,7 +492,9 @@ internal sealed class NativeClockWindow : NativeWindow, IDisposable
         int targetHeight = currentMainHeight + countdowns.Count * rowHeight;
         if (targetHeight != wr.Bottom - wr.Top)
         {
-            SetWindowPos(Handle, 0, 0, 0, wr.Right - wr.Left, targetHeight, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            Rectangle proposed = new(wr.Left, wr.Top, wr.Right - wr.Left, targetHeight);
+            Rectangle safe = ClampToWorkArea(proposed, Screen.FromHandle(Handle).WorkingArea);
+            SetWindowPos(Handle, 0, safe.X, safe.Y, safe.Width, safe.Height, SWP_NOZORDER | SWP_NOACTIVATE);
             SaveBounds();
         }
         countdownRowsInWindow = countdowns.Count;
@@ -410,7 +506,11 @@ internal sealed class NativeClockWindow : NativeWindow, IDisposable
         if (!File.Exists(CountdownPath)) return;
         foreach (string line in File.ReadAllLines(CountdownPath)) try { string[] p = line.Split('|'); if (p.Length >= 4) countdowns.Add(new CountdownEntry { Name = Encoding.UTF8.GetString(Convert.FromBase64String(p[0])), End = DateTime.FromBinary(long.Parse(p[1])), PausedRemaining = TimeSpan.FromTicks(long.Parse(p[2])), Paused = bool.Parse(p[3]), Finished = p.Length >= 5 && bool.Parse(p[4]) }); } catch { }
     }
-    private void SaveCountdowns() { Directory.CreateDirectory(Path.GetDirectoryName(CountdownPath)!); File.WriteAllLines(CountdownPath, countdowns.Select(x => Convert.ToBase64String(Encoding.UTF8.GetBytes(x.Name)) + "|" + x.End.ToBinary() + "|" + x.PausedRemaining.Ticks + "|" + x.Paused + "|" + x.Finished)); }
+    private void SaveCountdowns()
+    {
+        try { AtomicFile.WriteAllLines(CountdownPath, countdowns.Select(x => Convert.ToBase64String(Encoding.UTF8.GetBytes(x.Name)) + "|" + x.End.ToBinary() + "|" + x.PausedRemaining.Ticks + "|" + x.Paused + "|" + x.Finished)); }
+        catch (Exception exception) { LogNonFatal("Save countdowns", exception); }
+    }
 
     public void Dispose()
     {
