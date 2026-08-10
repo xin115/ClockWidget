@@ -42,21 +42,32 @@ internal sealed class SettingsStore
     public List<AdditionalTimeZone> AdditionalTimeZones { get; } = [];
     public int Left { get; set; } = -1;
     public int Top { get; set; } = -1;
+    public bool PositionSaved { get; set; }
+    public bool RelativePositionSaved { get; set; }
+    public string PositionDisplay { get; set; } = "";
+    public string HorizontalPositionMode { get; set; } = "Right";
+    public string VerticalPositionMode { get; set; } = "Top";
+    public double PositionOffsetX { get; set; } = 32;
+    public double PositionOffsetY { get; set; } = 32;
+    public double PositionRatioX { get; set; } = 1;
+    public double PositionRatioY { get; set; }
     public double WindowWidth { get; set; } = 640;
     public double WindowHeight { get; set; } = 230;
 
     public void Load()
     {
-        if (!File.Exists(path)) return;
-        try
+        if (File.Exists(path))
         {
-            foreach (string line in File.ReadAllLines(path))
+            try
             {
-                try { int split = line.IndexOf('='); if (split > 0) values[line[..split]] = Uri.UnescapeDataString(line[(split + 1)..]); }
-                catch { }
+                foreach (string line in File.ReadAllLines(path))
+                {
+                    try { int split = line.IndexOf('='); if (split > 0) values[line[..split]] = Uri.UnescapeDataString(line[(split + 1)..]); }
+                    catch { }
+                }
             }
+            catch (Exception exception) { LogNonFatal("Load settings", exception); }
         }
-        catch { return; }
         TimeFormat = Get("TimeFormat", TimeFormat); DateFormat = Get("DateFormat", DateFormat);
         TimeFont = Get("TimeFontName", TimeFont); DateFont = Get("DateFontName", DateFont); CountdownFont = Get("CountdownFontName", CountdownFont);
         TimeSize = Number("TimeFontSize", TimeSize); DateSize = Number("DateFontSize", DateSize); CountdownSize = Number("CountdownFontSize", CountdownSize);
@@ -74,14 +85,22 @@ internal sealed class SettingsStore
         catch { }
         if (AdditionalTimeZones.Count == 0 && !string.IsNullOrWhiteSpace(SecondaryTimeZone))
             AdditionalTimeZones.Add(new AdditionalTimeZone { Id = SecondaryTimeZone, Label = "" });
-        try { using RegistryKey? run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"); if (run?.GetValue("Win11BigClock") != null) StartWithWindows = true; }
-        catch { }
-        Left = Integer("Left", Left); Top = Integer("Top", Top); WindowWidth = Number("WindowWidth", WindowWidth); WindowHeight = Number("WindowHeight", WindowHeight);
+        try { using RegistryKey? run = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"); StartWithWindows = run?.GetValue("Win11BigClock") is not null; }
+        catch (Exception exception) { LogNonFatal("Read startup setting", exception); }
+        Left = Integer("Left", Left); Top = Integer("Top", Top);
+        PositionSaved = Flag("PositionSaved", values.ContainsKey("Left") && values.ContainsKey("Top"));
+        RelativePositionSaved = Flag("RelativePositionSaved", false);
+        PositionDisplay = Get("PositionDisplay", PositionDisplay);
+        HorizontalPositionMode = Get("HorizontalPositionMode", HorizontalPositionMode);
+        VerticalPositionMode = Get("VerticalPositionMode", VerticalPositionMode);
+        PositionOffsetX = Number("PositionOffsetX", PositionOffsetX); PositionOffsetY = Number("PositionOffsetY", PositionOffsetY);
+        PositionRatioX = Number("PositionRatioX", PositionRatioX); PositionRatioY = Number("PositionRatioY", PositionRatioY);
+        WindowWidth = Number("WindowWidth", WindowWidth); WindowHeight = Number("WindowHeight", WindowHeight);
         Sanitize();
         Save();
     }
 
-    public void Save()
+    public bool Save()
     {
         Sanitize();
         values["TimeFormat"] = TimeFormat; values["DateFormat"] = DateFormat;
@@ -94,13 +113,18 @@ internal sealed class SettingsStore
         values["CountdownSound"] = CountdownSound; values["CountdownFlashStyle"] = FlashStyle; values["CountdownFlashColor"] = FlashColor; values["CountdownFlashInterval"] = FlashInterval.ToString(); values["CountdownFlashCount"] = FlashCount.ToString();
         values["AutoSnapTaskbar"] = AutoSnap.ToString(); values["StartWithWindows"] = StartWithWindows.ToString(); values["SecondaryTimeZoneId"] = SecondaryTimeZone;
         values["AdditionalTimeZones"] = JsonSerializer.Serialize(AdditionalTimeZones);
-        values["Left"] = Left.ToString(); values["Top"] = Top.ToString(); values["WindowWidth"] = WindowWidth.ToString(CultureInfo.InvariantCulture); values["WindowHeight"] = WindowHeight.ToString(CultureInfo.InvariantCulture);
+        values["Left"] = Left.ToString(); values["Top"] = Top.ToString(); values["PositionSaved"] = PositionSaved.ToString();
+        values["RelativePositionSaved"] = RelativePositionSaved.ToString(); values["PositionDisplay"] = PositionDisplay;
+        values["HorizontalPositionMode"] = HorizontalPositionMode; values["VerticalPositionMode"] = VerticalPositionMode;
+        values["PositionOffsetX"] = PositionOffsetX.ToString(CultureInfo.InvariantCulture); values["PositionOffsetY"] = PositionOffsetY.ToString(CultureInfo.InvariantCulture);
+        values["PositionRatioX"] = PositionRatioX.ToString(CultureInfo.InvariantCulture); values["PositionRatioY"] = PositionRatioY.ToString(CultureInfo.InvariantCulture);
+        values["WindowWidth"] = WindowWidth.ToString(CultureInfo.InvariantCulture); values["WindowHeight"] = WindowHeight.ToString(CultureInfo.InvariantCulture);
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            File.WriteAllLines(path, values.OrderBy(x => x.Key).Select(x => x.Key + "=" + Uri.EscapeDataString(x.Value ?? "")));
+            AtomicFile.WriteAllLines(path, values.OrderBy(x => x.Key).Select(x => x.Key + "=" + Uri.EscapeDataString(x.Value ?? "")));
+            return true;
         }
-        catch { }
+        catch (Exception exception) { LogNonFatal("Save settings", exception); return false; }
     }
 
     private string Get(string key, string fallback) => values.TryGetValue(key, out string? value) ? value : fallback;
@@ -130,6 +154,13 @@ internal sealed class SettingsStore
         CornerRadius = FiniteClamp(CornerRadius, 24, 0, 48);
         WindowWidth = FiniteClamp(WindowWidth, 640, 240, 2400);
         WindowHeight = FiniteClamp(WindowHeight, 230, 140, 1600);
+        PositionDisplay = ValidText(PositionDisplay, "", 260);
+        HorizontalPositionMode = HorizontalPositionMode is "Left" or "Right" or "Relative" ? HorizontalPositionMode : "Right";
+        VerticalPositionMode = VerticalPositionMode is "Top" or "Bottom" or "Relative" ? VerticalPositionMode : "Top";
+        PositionOffsetX = FiniteClamp(PositionOffsetX, 32, 0, 10000);
+        PositionOffsetY = FiniteClamp(PositionOffsetY, 32, 0, 10000);
+        PositionRatioX = FiniteClamp(PositionRatioX, 1, 0, 1);
+        PositionRatioY = FiniteClamp(PositionRatioY, 0, 0, 1);
         TimeColor = NormalizeColor(TimeColor, "#FFFFFFFF");
         DateColor = NormalizeColor(DateColor, "#E6FFFFFF");
         BackgroundColor = NormalizeColor(BackgroundColor, "#E61B1D22");
@@ -159,6 +190,17 @@ internal sealed class SettingsStore
         string candidate = ValidText(value, fallback, 100);
         try { _ = DateTime.Now.ToString(candidate, CultureInfo.CurrentCulture); return candidate; }
         catch { return fallback; }
+    }
+
+    private static void LogNonFatal(string source, Exception exception)
+    {
+        try
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Win11BigClock");
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(Path.Combine(folder, "nonfatal.log"), $"{DateTime.Now:O} [{source}] {exception}\r\n");
+        }
+        catch { }
     }
 }
 
